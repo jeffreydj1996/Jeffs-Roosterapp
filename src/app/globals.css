@@ -1,0 +1,22 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Root CSS variables for theming. Values will be overridden from settings in runtime using style prop or classes */
+:root {
+  --color-primary: #ffffff;
+  --color-secondary: #f2f0ed;
+  --color-accent: #7a0026;
+  --color-text: #000000;
+  --color-border: #e5e1dc;
+  --color-accent-weak: #f7ecef;
+}
+
+.dark {
+  --color-primary: #0f0f10;
+  --color-secondary: #171516;
+  --color-accent: #c33555;
+  --color-text: #ffffff;
+  --color-border: #2a2426;
+  --color-accent-weak: #2a0f17;
+}
