@@ -15,3 +15,6 @@ Thumbs.db
 
 # Prisma (client wordt tijdens build gegenereerd)
 .prisma/
+
+*.tsbuildinfo
+!.env.example

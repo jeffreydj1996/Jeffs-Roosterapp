@@ -1,26 +1,24 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { getServerSession } from 'next-auth';
-import { authOptions } from '@/lib/auth';
-import prisma from '@/lib/db';
-
+import { NextResponse } from "next/server";
+import { currentActor } from "@/lib/actor";
+import { publishWeek } from "@/lib/rules";
+import { failure, handleError, sameOrigin } from "@/lib/api";
 export async function POST(
-  req: NextRequest,
-  { params }: { params: { week: string } },
+  req: Request,
+  { params }: { params: Promise<{ week: string }> },
 ) {
-  const session = await getServerSession(authOptions);
-  if (!session?.user?.email) return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
-  const user = await prisma.user.findUnique({ where: { email: session.user.email } });
-  if (!user || (user.role !== 'ADMIN' && user.role !== 'OWNER')) return NextResponse.json({ message: 'Forbidden' }, { status: 403 });
-  const [yearStr, weekStr] = params.week.split('-W');
-  const isoYear = parseInt(yearStr, 10);
-  const isoWeek = parseInt(weekStr, 10);
-  if (isNaN(isoYear) || isNaN(isoWeek)) return NextResponse.json({ message: 'Invalid param' }, { status: 400 });
-  const week = await prisma.week.findFirst({ where: { isoYear, isoWeek, companyId: user.companyId } });
-  if (!week) return NextResponse.json({ message: 'Week not found' }, { status: 404 });
-  if (week.state !== 'DRAFT') return NextResponse.json({ message: 'Already published' }, { status: 400 });
-  await prisma.week.update({
-    where: { id: week.id },
-    data: { state: 'PUBLISHED', publishAt: new Date(), lockedAt: new Date() },
-  });
-  return NextResponse.redirect(new URL('/roster/' + params.week, req.url), 303);
+  if (!sameOrigin(req)) return failure(403, "Ongeldige herkomst");
+  const actor = await currentActor();
+  if (!actor) return failure(401, "Niet ingelogd");
+  const { week } = await params;
+  try {
+    const result = await publishWeek(actor, week);
+    if (!result.ok)
+      return NextResponse.json(
+        { error: "Rooster is nog niet valide", violations: result.violations },
+        { status: 409 },
+      );
+    return NextResponse.json(result);
+  } catch (e) {
+    return handleError(e);
+  }
 }

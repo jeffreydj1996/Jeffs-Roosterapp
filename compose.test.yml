@@ -1,0 +1,18 @@
+# Isolated test data only. Do not point this setup at the production database.
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: roosterapp_test
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: local-test-only
+    ports:
+      - "127.0.0.1:55432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d roosterapp_test"]
+      interval: 3s
+      retries: 20
+    volumes:
+      - roosterapp-test:/var/lib/postgresql/data
+volumes:
+  roosterapp-test:

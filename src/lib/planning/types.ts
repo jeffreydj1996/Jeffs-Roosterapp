@@ -1,0 +1,43 @@
+import type { AvailabilityType } from "../availability";
+import type { Interval } from "./time";
+export type DayAvailability = { type: AvailabilityType; time: string | null };
+export type Employee = {
+  id: number;
+  companyId: number;
+  active: boolean;
+  planningEnabled: boolean;
+  workRoles: string[];
+  skills: string[];
+  contractStart: string | null;
+  contractEnd: string | null;
+  targetWeeklyMinutes: number | null;
+  maxWeeklyMinutes: number | null;
+  maxDailyMinutes: number | null;
+  minRestMinutes: number | null;
+  availability: Record<string, DayAvailability>;
+  fixed: Record<number, DayAvailability>;
+  leaves: { start: number; end: number }[];
+  preferredRole?: string | null;
+};
+export type ShiftNeed = {
+  id: number;
+  date: string;
+  role: string;
+  start: string;
+  end: string;
+  breakMinutes: number;
+  requiredCount: number;
+  requiredSkills: string[];
+  editable: boolean;
+  standby: boolean;
+};
+export type Placement = { shiftId: number; userId: number; locked: boolean };
+export type PlanningInput = {
+  companyId: number;
+  weekKey: string;
+  shifts: ShiftNeed[];
+  employees: Employee[];
+  existing: Placement[];
+};
+export type PreparedShift = ShiftNeed & { interval: Interval | null };
+export type Violation = { code: string; shiftId: number; userId?: number };

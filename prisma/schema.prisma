@@ -56,13 +56,26 @@ model Company {
 
 // Users (incl. NextAuth)
 model User {
-  id    Int       @id @default(autoincrement())
-  email String    @unique
-  emailVerified   DateTime?
-  name  String?
-  phone String?
-  dob   DateTime?
-  role  UserRole  @default(EMPLOYEE)
+  id            Int       @id @default(autoincrement())
+  email         String    @unique
+  emailVerified DateTime?
+  name          String?
+  phone         String?
+  dob           DateTime?
+  role          UserRole  @default(EMPLOYEE)
+  active        Boolean   @default(true)
+
+  // Floor eligibility is independent of account access. Existing users are opt-in.
+  planningEnabled     Boolean             @default(false)
+  workRoles           String[]            @default([])
+  skills              String[]            @default([])
+  contractStart       DateTime?
+  contractEnd         DateTime?
+  targetWeeklyMinutes Int?
+  maxWeeklyMinutes    Int?
+  maxDailyMinutes     Int?
+  minRestMinutes      Int?
+  fixedAvailability   FixedAvailability[]
 
   companyId Int
   company   Company @relation(fields: [companyId], references: [id])
@@ -148,10 +161,11 @@ model AvailabilityWeek {
   weekId Int
   week   Week @relation(fields: [weekId], references: [id])
 
-  items     AvailabilityItem[]
-  source    String?
-  updatedAt DateTime           @updatedAt
-  createdAt DateTime           @default(now())
+  items       AvailabilityItem[]
+  source      String?
+  submittedAt DateTime?
+  updatedAt   DateTime           @updatedAt
+  createdAt   DateTime           @default(now())
 
   @@unique([userId, weekId]) // one record per user per week
 }
@@ -166,6 +180,18 @@ model AvailabilityItem {
   time String? // "HH:mm"
 
   @@index([weekAvailId, date])
+}
+
+// Explicit recurring availability, never inferred from an empty weekly form.
+model FixedAvailability {
+  id      Int              @id @default(autoincrement())
+  userId  Int
+  user    User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  weekday Int
+  type    AvailabilityType
+  time    String?
+
+  @@unique([userId, weekday])
 }
 
 // Leave
@@ -240,6 +266,8 @@ model Shift {
   requiredSkills Json?
   tags           Json?
   status         ShiftStatus @default(DRAFT)
+  requiredCount  Int         @default(1)
+  breakMinutes   Int         @default(0)
 
   templateItemId Int?
   templateItem   ShiftTemplateItem? @relation(fields: [templateItemId], references: [id])

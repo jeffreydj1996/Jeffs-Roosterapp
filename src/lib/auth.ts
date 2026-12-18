@@ -1,38 +1,52 @@
-import { NextAuthOptions } from 'next-auth';
-import EmailProvider from 'next-auth/providers/email';
-import { PrismaAdapter } from '@next-auth/prisma-adapter';
-import prisma from './db';
-
+import type { NextAuthOptions } from "next-auth";
+import EmailProvider from "next-auth/providers/email";
+import prisma from "./db";
+import { invitedEmailAdapter, normalizeEmail } from "./auth-adapter";
 export const authOptions: NextAuthOptions = {
-  adapter: PrismaAdapter(prisma),
-  session: { strategy: 'database' }, // we hebben Session model, dus prima
+  adapter: invitedEmailAdapter(prisma),
+  session: { strategy: "database", maxAge: 7 * 24 * 60 * 60 },
+  pages: { signIn: "/login", error: "/login" },
   providers: [
     EmailProvider({
       server: {
         host: process.env.SMTP_HOST,
-        port: Number(process.env.SMTP_PORT || '587'),
-        auth: {
-          user: process.env.SMTP_USER,
-          pass: process.env.SMTP_PASS,
-        },
+        port: Number(process.env.SMTP_PORT || 587),
+        secure: process.env.SMTP_PORT === "465",
+        auth: process.env.SMTP_USER
+          ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS }
+          : undefined,
       },
       from: process.env.EMAIL_FROM,
+      maxAge: 15 * 60,
+      normalizeIdentifier: normalizeEmail,
     }),
   ],
   callbacks: {
-    // Stop relyen op alleen default session; vul role/companyId in
-    async session({ session }) {
-      if (session.user?.email) {
+    async signIn({ user }) {
+      if (!user.email) return false;
+      try {
         const u = await prisma.user.findUnique({
-          where: { email: session.user.email },
-          select: { id: true, role: true, companyId: true, name: true, email: true },
+          where: { email: normalizeEmail(user.email) },
+          select: { active: true },
         });
-        if (u) {
-          (session.user as any).id = u.id;
-          (session.user as any).role = u.role;
-          (session.user as any).companyId = u.companyId;
-        }
+        return !!u?.active;
+      } catch {
+        return false;
       }
+    },
+    async session({ session, user }) {
+      const u = await prisma.user.findUnique({
+        where: { id: Number(user.id) },
+        select: {
+          active: true,
+          role: true,
+          companyId: true,
+          name: true,
+          email: true,
+        },
+      });
+      if (u?.active) session.user = { name: u.name, email: u.email };
+      else session.user = undefined;
       return session;
     },
   },
