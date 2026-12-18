@@ -11,10 +11,12 @@ interface Params {
 
 export default async function AvailabilityPage({ params }: { params: Params }) {
   const session = await getServerSession(authOptions);
-  if (!session || !session.user) {
+  if (!session?.user?.email) {
     notFound();
   }
-  const userId = Number(session.user.id);
+  const profile = await prisma.user.findUnique({ where: { email: session.user.email } });
+  if (!profile) notFound();
+  const userId = profile.id;
   const [yearStr, weekStr] = params.week.split('-W');
   const isoYear = parseInt(yearStr, 10);
   const isoWeek = parseInt(weekStr, 10);
@@ -75,7 +77,7 @@ export default async function AvailabilityPage({ params }: { params: Params }) {
     <main className="p-4 max-w-3xl mx-auto">
       <h1 className="text-2xl font-semibold mb-4">Beschikbaarheid week {formatIsoWeek(isoYear, isoWeek)}</h1>
       <AvailabilityForm
-        weekId={week.id}
+        weekId={availabilityWeek.id}
         userId={userId}
         entries={entries}
         locked={isLocked}

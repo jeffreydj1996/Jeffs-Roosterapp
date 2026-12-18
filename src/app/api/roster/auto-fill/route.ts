@@ -43,6 +43,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Week does not belong to your company' }, { status: 403 });
     }
 
+    if (week.state !== 'DRAFT') return NextResponse.json({ error: 'Week is gepubliceerd' }, { status: 423 });
+
     // 5) Rule-engine
     const assignments = await autoFillWeek(weekId);
     if (!assignments?.length) {

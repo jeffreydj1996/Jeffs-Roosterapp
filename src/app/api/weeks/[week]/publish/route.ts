@@ -8,9 +8,9 @@ export async function POST(
   { params }: { params: { week: string } },
 ) {
   const session = await getServerSession(authOptions);
-  if (!session || !session.user) return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
-  const user = await prisma.user.findUnique({ where: { id: Number(session.user.id) } });
-  if (!user || (user.role !== 'admin' && user.role !== 'owner')) return NextResponse.json({ message: 'Forbidden' }, { status: 403 });
+  if (!session?.user?.email) return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
+  const user = await prisma.user.findUnique({ where: { email: session.user.email } });
+  if (!user || (user.role !== 'ADMIN' && user.role !== 'OWNER')) return NextResponse.json({ message: 'Forbidden' }, { status: 403 });
   const [yearStr, weekStr] = params.week.split('-W');
   const isoYear = parseInt(yearStr, 10);
   const isoWeek = parseInt(weekStr, 10);
@@ -22,5 +22,5 @@ export async function POST(
     where: { id: week.id },
     data: { state: 'PUBLISHED', publishAt: new Date(), lockedAt: new Date() },
   });
-  return NextResponse.redirect(req.headers.get('referer') || '/');
+  return NextResponse.redirect(new URL('/roster/' + params.week, req.url), 303);
 }

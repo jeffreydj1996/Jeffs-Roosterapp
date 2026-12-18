@@ -9,14 +9,16 @@ export async function POST(
   { params }: { params: { id: string } },
 ) {
   const session = await getServerSession(authOptions);
-  if (!session || !session.user) return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
-  const id = parseInt(params.id, 10);
-  const availabilityWeek = await prisma.availabilityWeek.findUnique({
-    where: { id },
+  if (!session?.user?.email) return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
+  const id = Number(params.id);
+  if (!Number.isSafeInteger(id) || id < 1) return NextResponse.json({ message: 'Invalid id' }, { status: 400 });
+  const availabilityWeek = await prisma.availabilityWeek.findFirst({
+    where: { id, user: { email: session.user.email } },
     include: { week: true, user: true },
   });
   if (!availabilityWeek) return NextResponse.json({ message: 'Not found' }, { status: 404 });
   const { week } = availabilityWeek;
+  if (week.state !== 'DRAFT') return NextResponse.json({ message: 'Locked' }, { status: 423 });
   // Determine previous ISO week (with wrap-around)
   let prevYear = week.isoYear;
   let prevWeek = week.isoWeek - 1;

@@ -12,18 +12,16 @@ interface Params {
   week: string;
 }
 
-<AutoFillButton weekId={week.id} />
 
 
 export default async function RosterPage({ params }: { params: Params }) {
   const session = await getServerSession(authOptions);
-  if (!session || !session.user) {
+  if (!session?.user?.email) {
     notFound();
   }
   // Only managers or above can view roster
-  const userId = Number(session.user.id);
-  const user = await prisma.user.findUnique({ where: { id: userId } });
-  if (!user || (user.role === 'employee')) {
+  const user = await prisma.user.findUnique({ where: { email: session.user.email } });
+  if (!user || (user.role === 'EMPLOYEE')) {
     return (
       <main className="p-4">
         <p>Je hebt geen toegang tot deze pagina.</p>
@@ -40,8 +38,7 @@ export default async function RosterPage({ params }: { params: Params }) {
     include: { shifts: { include: { assignments: { include: { user: true } } } } },
   });
   if (!week) {
-    week = await prisma.week.create({ data: { companyId: user.companyId, isoYear, isoWeek, state: 'DRAFT' } });
-    week.shifts = [];
+    week = await prisma.week.create({ data: { companyId: user.companyId, isoYear, isoWeek, state: 'DRAFT' }, include: { shifts: { include: { assignments: { include: { user: true } } } } } });
   }
   // Determine days array
   const weekStartDate = isoWeekStart(isoYear, isoWeek);
@@ -58,11 +55,9 @@ export default async function RosterPage({ params }: { params: Params }) {
       <h1 className="text-2xl font-semibold mb-2">Rooster week {formatIsoWeek(isoYear, isoWeek)}</h1>
       <div className="flex gap-4 mb-4">
         {week.state === 'DRAFT' && (
-          <form action={`/api/roster/auto-fill?weekId=${week.id}`} method="post">
-            <button type="submit" className="bg-secondary border border-border py-2 px-4 rounded">Auto-fill</button>
-          </form>
+          <AutoFillButton weekId={week.id} />
         )}
-        {week.state === 'DRAFT' && (
+        {week.state === 'DRAFT' && ['OWNER', 'ADMIN'].includes(user.role) && (
           <form action={`/api/weeks/${isoYear}-W${String(isoWeek).padStart(2, '0')}/publish`} method="post">
             <button type="submit" className="bg-accent text-white py-2 px-4 rounded">Publiceer</button>
           </form>
@@ -85,7 +80,7 @@ export default async function RosterPage({ params }: { params: Params }) {
                 <tr key={shift.id}>
                   <td className="border border-border p-2">{new Date(day.date).toLocaleDateString('nl-NL', { weekday: 'long', day: 'numeric', month: 'short' })}</td>
                   <td className="border border-border p-2">{shift.role}</td>
-                  <td className="border border-border p-2">{shift.startTime} – {shift.endTime}</td>
+                  <td className="border border-border p-2">{shift.start} – {shift.end}</td>
                   <td className="border border-border p-2">
                     {shift.assignments.length > 0 ? shift.assignments.map((a) => a.user?.name || a.user?.email).join(', ') : <em>open</em>}
                   </td>
