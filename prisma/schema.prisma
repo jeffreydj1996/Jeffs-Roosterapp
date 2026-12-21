@@ -136,11 +136,16 @@ model Week {
   companyId Int
   company   Company @relation(fields: [companyId], references: [id])
 
-  isoYear   Int
-  isoWeek   Int
-  state     WeekState @default(DRAFT)
-  publishAt DateTime?
-  lockedAt  DateTime?
+  isoYear             Int
+  isoWeek             Int
+  state               WeekState        @default(DRAFT)
+  publishAt           DateTime?
+  lockedAt            DateTime?
+  reviewRequestedAt   DateTime?
+  reviewRequestedById Int?
+  reviewFingerprint   String?
+  revision            Int              @default(0)
+  revisions           RosterRevision[]
 
   availability  AvailabilityWeek[]
   shifts        Shift[]
@@ -150,6 +155,18 @@ model Week {
   updatedAt DateTime @updatedAt
 
   @@unique([companyId, isoYear, isoWeek])
+}
+
+model RosterRevision {
+  id        Int      @id @default(autoincrement())
+  weekId    Int
+  week      Week     @relation(fields: [weekId], references: [id])
+  version   Int
+  snapshot  Json
+  actorId   Int
+  createdAt DateTime @default(now())
+
+  @@unique([weekId, version])
 }
 
 // Availability (weekly)
@@ -210,6 +227,25 @@ model Leave {
   updatedAt DateTime @updatedAt
 
   @@index([userId, start, end])
+}
+
+model SwapRequest {
+  id                       Int      @id @default(autoincrement())
+  companyId                Int
+  weekId                   Int
+  requesterId              Int
+  counterpartyId           Int
+  requesterAssignmentId    Int
+  counterpartyAssignmentId Int?
+  requesterShiftId         Int
+  counterpartyShiftId      Int?
+  status                   String   @default("PENDING_COLLEAGUE")
+  createdAt                DateTime @default(now())
+  updatedAt                DateTime @updatedAt
+
+  @@index([companyId, status])
+  @@index([requesterId])
+  @@index([counterpartyId])
 }
 
 // Preferences (1-1 with User via preferShiftId)

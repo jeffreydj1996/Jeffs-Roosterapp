@@ -1,3 +1,5 @@
+import RecalculatePanel from "./RecalculatePanel";
+import AvailabilityImport from "./AvailabilityImport";
 import AutoFillButton from "./AutoFillButton";
 import ShiftForm from "./ShiftForm";
 import ShiftEditor from "./ShiftEditor";
@@ -14,7 +16,10 @@ import {
   getIsoYear,
   formatIsoWeek,
 } from "@/lib/isoWeek";
-import { interval } from "@/lib/planning/time";
+import { loadPlanningInput } from "@/lib/planning/input";
+import { revisionChanges } from "@/lib/planning/revisions";
+import { fingerprint } from "@/lib/planning/fingerprint";
+import { interval, localInstant } from "@/lib/planning/time";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 const dayName = (d: string) =>
@@ -127,6 +132,55 @@ export default async function RosterPage({
     : [];
   const roles = Array.from(new Set(workers.flatMap((w) => w.workRoles))).sort();
   const editable = planner && week?.state === "DRAFT" && !week.lockedAt;
+  const planning =
+    editable && week ? await loadPlanningInput(prisma, week) : null;
+  const reviewCurrent = !!(
+    editable &&
+    week?.reviewFingerprint &&
+    week.reviewFingerprint === fingerprint(planning)
+  );
+  const revisions =
+    week && week.state !== "DRAFT" && week.revision > 1
+      ? await prisma.rosterRevision.findMany({
+          where: { weekId: week.id },
+          orderBy: { version: "desc" },
+          take: 2,
+        })
+      : [];
+  const changes =
+    revisions.length === 2
+      ? revisionChanges(
+          revisions[1].snapshot,
+          revisions[0].snapshot,
+          planner ? undefined : actor.id,
+        )
+      : [];
+  const availabilityLabel = (userId: number, date: string) => {
+    const e = planning?.employees.find((e) => e.id === userId);
+    if (!e) return "";
+    const from = localInstant(date, "00:00"),
+      until = localInstant(
+        dateKey(addDays(new Date(date + "T00:00:00Z"), 1)),
+        "00:00",
+      );
+    if (
+      from !== null &&
+      until !== null &&
+      e.leaves.some((l) => l.start < until && from < l.end)
+    )
+      return "Verlof";
+    const submitted = e.availability[date],
+      rule =
+        submitted ?? e.fixed[new Date(date + "T00:00:00Z").getUTCDay() || 7];
+    if (!rule) return "Niet bevestigd";
+    const label = {
+      ALL_DAY: "Hele dag",
+      NONE: "Niet beschikbaar",
+      FROM: `Vanaf ${rule.time}`,
+      UNTIL: `Tot ${rule.time}`,
+    }[rule.type];
+    return submitted ? label : `${label} · vast`;
+  };
   const shifts = week?.shifts ?? [],
     total = shifts.reduce((n, s) => n + s.requiredCount, 0),
     filled = shifts.reduce(
@@ -187,6 +241,28 @@ export default async function RosterPage({
           </Link>
         </nav>
       </header>
+      {revisions.length === 2 && (
+        <section className="border border-border rounded-lg p-4 space-y-2">
+          <h2 className="font-semibold">
+            Laatste wijziging · versie {revisions[0].version}
+          </h2>
+          {changes.length ? (
+            <ul className="text-sm space-y-1">
+              {changes.map((c) => (
+                <li key={`${c.action}-${c.shiftId}-${c.userId}`}>
+                  {c.action === "added" ? "+" : "−"} {dayName(c.date)} ·{" "}
+                  {c.start}–{c.end} · {c.role}
+                  {planner
+                    ? ` · ${workers.find((w) => w.id === c.userId)?.name ?? "Medewerker"}`
+                    : ""}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-sm">Geen wijzigingen in jouw diensten.</p>
+          )}
+        </section>
+      )}
       {!week ? (
         <p>Er is nog geen gepubliceerd rooster voor deze week.</p>
       ) : !planner ? (
@@ -219,7 +295,13 @@ export default async function RosterPage({
             <div className="p-4 border border-border rounded-lg">
               <p className="text-sm">Status</p>
               <p className="font-semibold text-lg">
-                {week.state === "DRAFT" ? "Concept" : "Gepubliceerd"}
+                {week.state === "DRAFT"
+                  ? reviewCurrent
+                    ? "Review aangevraagd"
+                    : week.reviewRequestedAt
+                      ? "Review verlopen"
+                      : "Concept"
+                  : `Gepubliceerd · v${week.revision || 1}`}
               </p>
             </div>
             <div className="p-4 border border-border rounded-lg">
@@ -239,11 +321,14 @@ export default async function RosterPage({
           </section>
           {editable && (
             <section className="space-y-3">
+              <AvailabilityImport weekId={week.id} dates={dates} week={param} />
               <AutoFillButton
                 weekId={week.id}
                 week={param}
                 canPublish={canPublish(actor)}
+                reviewRequested={reviewCurrent}
               />
+              <RecalculatePanel weekId={week.id} workers={workers} />
               <div className="grid lg:grid-cols-2 gap-3">
                 <ShiftForm weekId={week.id} dates={dates} roles={roles} />
                 <TemplatePanel
@@ -301,6 +386,11 @@ export default async function RosterPage({
                             key={d}
                             className="p-2 border-l border-border align-top"
                           >
+                            {editable && (
+                              <p className="text-xs opacity-70 mb-1">
+                                {availabilityLabel(w.id, d)}
+                              </p>
+                            )}
                             {own
                               .filter((s) => dateKey(s.date) === d)
                               .map((s) => (

@@ -9,6 +9,16 @@ import {
   ownedAvailability,
   copyAvailability,
 } from "../../src/lib/availability-service";
+import {
+  requestReview,
+  recalculateWeek,
+  undoRecalculation,
+} from "../../src/lib/roster-review";
+import {
+  readAvailabilityFile,
+  importAvailability,
+} from "../../src/lib/availability-import";
+import { leaveRequest, swapRequest } from "../../src/lib/requests";
 import { autoFillWeek, publishWeek, createShift } from "../../src/lib/rules";
 import { saveProfile } from "../../src/lib/profile-service";
 import { weekDates } from "../../src/lib/isoWeek";
@@ -147,7 +157,13 @@ test("concurrent fill is atomic, respects seeded data, idempotent and publishes 
       .size,
     21,
   );
+  await rejects(publishWeek(f.admin, "2026-W52"), 409);
+  assert.equal((await requestReview(f.manager, f.week.id)).ok, true);
   assert.equal((await publishWeek(f.admin, "2026-W52")).ok, true);
+  assert.equal(
+    await prisma.rosterRevision.count({ where: { weekId: f.week.id } }),
+    1,
+  );
   assert.equal(
     await prisma.shift.count({
       where: { weekId: f.week.id, status: "PUBLISHED" },
@@ -305,4 +321,282 @@ test("template previews are non-destructive, stale previews rejected, append ide
     409,
   );
   assert.equal(await prisma.assignment.count({ where: { shiftId: s.id } }), 1);
+});
+test("availability import preview, complete weeks and safe overwrite; tenant and role boundaries", async () => {
+  const x = await makeFixture(prisma);
+  const csv = (email: string, type = "ALL_DAY", count = 7) =>
+    readAvailabilityFile(
+      "test.csv",
+      Buffer.from(
+        "medewerker,datum,beschikbaarheid,tijd\n" +
+          weekDates(2026, 52)
+            .slice(0, count)
+            .map((d) => `${email},${d},${type},`)
+            .join("\n"),
+      ),
+    );
+  const p = await csv(x.team[0].email);
+  await rejects(importAvailability(x.team[0], x.week.id, p), 403);
+  await rejects(importAvailability(other.manager, x.week.id, p), 404);
+  assert.ok(
+    (
+      await importAvailability(
+        x.manager,
+        x.week.id,
+        await csv(other.team[0].email),
+      )
+    ).errors.length,
+  );
+  assert.ok(
+    (
+      await importAvailability(
+        x.manager,
+        x.week.id,
+        await csv(x.team[0].email, "ALL_DAY", 6),
+      )
+    ).errors.length,
+  );
+  const pre = await importAvailability(x.manager, x.week.id, p);
+  assert.equal(pre.errors.length, 0);
+  assert.equal(pre.people.length, 1);
+  assert.equal(pre.requiresOverwrite, false);
+  assert.equal(
+    await prisma.availabilityItem.count({
+      where: { weekAvailId: x.availability.id },
+    }),
+    0,
+  );
+  await importAvailability(x.manager, x.week.id, p, pre.token);
+  const changed = await csv(x.team[0].email, "NONE");
+  const overw = await importAvailability(x.manager, x.week.id, changed);
+  assert.equal(overw.requiresOverwrite, true);
+  await rejects(
+    importAvailability(x.manager, x.week.id, changed, overw.token),
+    409,
+  );
+  await rejects(
+    importAvailability(x.manager, x.week.id, changed, pre.token, true),
+    409,
+  );
+  await importAvailability(x.manager, x.week.id, changed, overw.token, true);
+  assert.equal(
+    await prisma.availabilityItem.count({
+      where: { weekAvailId: x.availability.id, type: "NONE" },
+    }),
+    7,
+  );
+});
+test("recalculation preview preserves manual/locked, rejects stale, applies only auto changes and invalidates review", async () => {
+  const x = await makeFixture(prisma),
+    d = weekDates(2026, 53)[0];
+  const s = await createShift(x.manager, x.next.id, {
+    date: d,
+    role: "bediening",
+    start: "10:00",
+    end: "16:00",
+    requiredCount: 3,
+    breakMinutes: 30,
+  });
+  await editRoster(x.manager, x.next.id, {
+    action: "assign",
+    shiftId: s.id,
+    userId: x.team[0].id,
+  });
+  await prisma.assignment.createMany({
+    data: [
+      { shiftId: s.id, userId: x.team[1].id, source: "auto", locked: true },
+      { shiftId: s.id, userId: x.team[2].id, source: "auto", locked: false },
+    ],
+  });
+  assert.equal((await requestReview(x.manager, x.next.id)).ok, true);
+  const p = await recalculateWeek(x.manager, x.next.id);
+  assert.equal(p.protected, 2);
+  const a = await prisma.assignment.findFirstOrThrow({
+    where: { shiftId: s.id, userId: x.team[2].id },
+  });
+  await prisma.fixedAvailability.update({
+    where: { userId_weekday: { userId: x.team[2].id, weekday: 1 } },
+    data: { type: "NONE" },
+  });
+  await rejects(recalculateWeek(x.manager, x.next.id, p.token), 409);
+  const next = await recalculateWeek(x.manager, x.next.id);
+  assert.equal(next.blocked, false);
+  assert.equal(next.remove.length, 1);
+  assert.equal(next.add.length, 1);
+  assert.ok(await prisma.assignment.findUnique({ where: { id: a.id } }));
+  await recalculateWeek(x.manager, x.next.id, next.token);
+  assert.equal(
+    await prisma.assignment.findUnique({ where: { id: a.id } }),
+    null,
+  );
+  assert.equal(
+    await prisma.assignment.count({
+      where: {
+        shiftId: s.id,
+        OR: [
+          { userId: x.team[0].id, source: "manual" },
+          { userId: x.team[1].id, locked: true },
+        ],
+      },
+    }),
+    2,
+  );
+  await rejects(publishWeek(x.admin, "2026-W53"), 409);
+  await requestReview(x.manager, x.next.id);
+  assert.equal((await publishWeek(x.admin, "2026-W53")).ok, true);
+});
+test("leave request is scoped, prohibits self-approval and protects existing shifts", async () => {
+  const x = await makeFixture(prisma);
+  const date = weekDates(2026, 53)[0];
+  await leaveRequest(x.team[0], { action: "create", start: date, end: date });
+  const l = await prisma.leave.findFirstOrThrow({
+    where: { userId: x.team[0].id },
+  });
+  await rejects(
+    leaveRequest(other.manager, { action: "approve", id: l.id }),
+    404,
+  );
+  await rejects(leaveRequest(x.team[0], { action: "approve", id: l.id }), 403);
+  const s = await createShift(x.manager, x.next.id, {
+    date,
+    role: "bediening",
+    start: "10:00",
+    end: "16:00",
+    requiredCount: 1,
+    breakMinutes: 30,
+  });
+  await editRoster(x.manager, x.next.id, {
+    action: "assign",
+    shiftId: s.id,
+    userId: x.team[0].id,
+  });
+  await rejects(leaveRequest(x.manager, { action: "approve", id: l.id }), 409);
+  await editRoster(x.manager, x.next.id, {
+    action: "remove",
+    shiftId: s.id,
+    userId: x.team[0].id,
+  });
+  await leaveRequest(x.manager, { action: "approve", id: l.id });
+  assert.equal(
+    (await prisma.leave.findUniqueOrThrow({ where: { id: l.id } })).status,
+    "APPROVED",
+  );
+  await rejects(
+    editRoster(x.manager, x.next.id, {
+      action: "assign",
+      shiftId: s.id,
+      userId: x.team[0].id,
+    }),
+    409,
+  );
+});
+test("mutually accepted published swap is validated, versioned and tenant-scoped", async () => {
+  const x = await makeFixture(prisma),
+    dates = weekDates(2026, 53);
+  const demand = {
+    role: "bediening",
+    start: "10:00",
+    end: "16:00",
+    requiredCount: 1,
+    breakMinutes: 30,
+  };
+  const a = await createShift(x.manager, x.next.id, {
+      ...demand,
+      date: dates[0],
+    }),
+    b = await createShift(x.manager, x.next.id, { ...demand, date: dates[2] });
+  await editRoster(x.manager, x.next.id, {
+    action: "assign",
+    shiftId: a.id,
+    userId: x.team[0].id,
+  });
+  await editRoster(x.manager, x.next.id, {
+    action: "assign",
+    shiftId: b.id,
+    userId: x.team[1].id,
+  });
+  await requestReview(x.manager, x.next.id);
+  assert.equal((await publishWeek(x.admin, "2026-W53")).ok, true);
+  const aa = await prisma.assignment.findFirstOrThrow({
+      where: { shiftId: a.id },
+    }),
+    bb = await prisma.assignment.findFirstOrThrow({ where: { shiftId: b.id } });
+  await swapRequest(x.team[0], {
+    action: "create",
+    assignmentId: aa.id,
+    colleagueId: x.team[1].id,
+  });
+  const r = await prisma.swapRequest.findFirstOrThrow({
+    where: { companyId: x.company.id },
+  });
+  await rejects(
+    swapRequest(other.manager, { action: "approve", id: r.id }),
+    404,
+  );
+  await swapRequest(x.team[1], {
+    action: "offer",
+    id: r.id,
+    assignmentId: bb.id,
+  });
+  await rejects(swapRequest(x.manager, { action: "approve", id: r.id }), 403);
+  await swapRequest(x.team[0], { action: "accept", id: r.id });
+  await rejects(swapRequest(x.team[0], { action: "approve", id: r.id }), 403);
+  await swapRequest(x.manager, { action: "approve", id: r.id });
+  assert.equal(
+    (await prisma.assignment.findUniqueOrThrow({ where: { id: aa.id } }))
+      .userId,
+    x.team[1].id,
+  );
+  assert.equal(
+    (await prisma.assignment.findUniqueOrThrow({ where: { id: bb.id } }))
+      .userId,
+    x.team[0].id,
+  );
+  assert.equal(
+    await prisma.rosterRevision.count({ where: { weekId: x.next.id } }),
+    2,
+  );
+  assert.equal(
+    (await prisma.swapRequest.findUniqueOrThrow({ where: { id: r.id } }))
+      .status,
+    "APPROVED",
+  );
+});
+
+test("one-step undo restores a valid previous automatic roster, never manual or stale changes", async () => {
+  const x = await makeFixture(prisma);
+  const shift = await createShift(x.manager, x.next.id, {
+    date: weekDates(2026, 53)[0],
+    role: "bediening",
+    start: "10:00",
+    end: "16:00",
+    requiredCount: 1,
+    breakMinutes: 30,
+  });
+  const old = x.team[10];
+  // Give one employee a role preference so the old, still valid placement is not optimal.
+  await prisma.shiftPreference.create({
+    data: { userId: x.team[0].id, preferred: "bediening" },
+  });
+  await prisma.assignment.create({
+    data: { shiftId: shift.id, userId: old.id, source: "auto" },
+  });
+  const p = await recalculateWeek(x.manager, x.next.id);
+  assert.equal(p.remove.length, 1);
+  assert.equal(p.add.length, 1);
+  await recalculateWeek(x.manager, x.next.id, p.token);
+  await undoRecalculation(x.manager, x.next.id);
+  assert.equal(
+    (await prisma.assignment.findFirstOrThrow({ where: { shiftId: shift.id } }))
+      .userId,
+    old.id,
+  );
+  await rejects(undoRecalculation(x.manager, x.next.id), 409);
+  const p2 = await recalculateWeek(x.manager, x.next.id);
+  await recalculateWeek(x.manager, x.next.id, p2.token);
+  await prisma.user.update({
+    where: { id: old.id },
+    data: { targetWeeklyMinutes: 600 },
+  });
+  await rejects(undoRecalculation(x.manager, x.next.id), 409);
 });

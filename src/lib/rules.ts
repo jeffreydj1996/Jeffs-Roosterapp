@@ -6,6 +6,7 @@ import { optimize } from "./planning/optimizer";
 import { validateSchedule } from "./planning/validator";
 import { parseIsoWeek, weekDates } from "./isoWeek";
 import { parseDemand, demandData } from "./planning/demand";
+import { fingerprint } from "./planning/fingerprint";
 import type { Prisma } from "@prisma/client";
 export async function recheckActor(
   tx: Prisma.TransactionClient,
@@ -65,8 +66,7 @@ export async function autoFillWeek(actor: Actor, weekId: number) {
     return { ...result, created: data.length };
   });
 }
-export async function publishWeek(actor: Actor, weekParam: string) {
-  if (!canPublish(actor)) throw new ApiError(403, "Onvoldoende rechten");
+export function ensurePublicationAllowed() {
   // Publication is explicitly gated until production policy/security are reviewed.
   const url = new URL(
     process.env.DATABASE_URL || "postgresql://invalid/invalid",
@@ -80,6 +80,10 @@ export async function publishWeek(actor: Actor, weekParam: string) {
       423,
       "Publicatie buiten de lokale testomgeving is nog niet vrijgegeven.",
     );
+}
+export async function publishWeek(actor: Actor, weekParam: string) {
+  if (!canPublish(actor)) throw new ApiError(403, "Onvoldoende rechten");
+  ensurePublicationAllowed();
   const parsed = parseIsoWeek(weekParam);
   if (!parsed) throw new ApiError(400, "Ongeldige ISO-week");
   return mutateCompany(actor.companyId, async (tx) => {
@@ -107,6 +111,14 @@ export async function publishWeek(actor: Actor, weekParam: string) {
       requireCoverage: true,
     });
     if (violations.length) return { ok: false, violations };
+    if (
+      !week.reviewFingerprint ||
+      week.reviewFingerprint !== fingerprint(input)
+    )
+      throw new ApiError(
+        409,
+        "Stuur het actuele rooster eerst ter review; gegevens kunnen gewijzigd zijn.",
+      );
     const now = new Date();
     await tx.shift.updateMany({
       where: { weekId: week.id },
@@ -116,6 +128,8 @@ export async function publishWeek(actor: Actor, weekParam: string) {
       where: { id: week.id },
       data: { state: "PUBLISHED", publishAt: now, lockedAt: now },
     });
+    const { recordRevision } = await import("./roster-review");
+    await recordRevision(tx, week, actor.id);
     await tx.auditLog.create({
       data: {
         actorId: actor.id,

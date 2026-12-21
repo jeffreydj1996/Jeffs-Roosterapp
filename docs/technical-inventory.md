@@ -46,3 +46,13 @@ Geen generatieve AI nodig. Geheel-week optimalisatie is een lexicografische zoek
 ### Preview op Vercel
 
 Een geslaagde build is geen bewijs dat een externe database de laatste migratie bevat. Gebruik een afzonderlijke previewdatabase met fictieve gegevens, niet de productiedatabase. Pas de migraties daarop gecontroleerd toe (na bevestiging van de doelomgeving) en configureer de authenticatie-URL en secrets per omgeving. Deze ontwikkelbranch voert niet automatisch een productiemigratie of productiepublicatie uit.
+
+## Uitbreiding 21 december 2026 — review, gecontroleerd herberekenen, verzoeken en Excel/CSV
+
+De branch bevat nu de interne werkwijze van stappen 6–8 met de extra import. Additieve migratie voegt reviewfingerprint, rosterrevision-snapshots en ruilaanvragen toe. Geïmporteerde beschikbaarheid is als inzending gemarkeerd; bron en vervanging worden geaudit. Zie README voor het exacte bestandscontract. De applicatie vertaalt geen screenshots zelf en accepteert niet elk willekeurig Excel-layout; dat is een bewuste keuze voor controleerbaarheid. Ruwe bestanden worden niet bewaard.
+
+Review hercontroleert dezelfde server-side hardere regels bij aanvraag en publicatie. Herberekening laat handmatige/gelockte toewijzingen ongemoeid, toont een verschil en ondersteunt een strikt gevalideerde éénstaps-undo. Een onvervulde dienst mag in concept zichtbaar blijven maar blokkeert publicatie. Ruilen is wederkerig, met drie expliciete beslissingen en een nieuwe ongewijzigd bewaarde versie. Verlof blokkeert de motor pas na goedkeuring, zonder stilzwijgende dienstverwijdering. De app toont de laatste versieverschillen en verzoekstatussen; automatische notificaties, volledige versiehistorie-interface en een algemene wijzigingsworkflow voor gepubliceerde roosters blijven vervolgwerk.
+
+Nog vóór livegang: controle van echte contracten/ATW/jeugdregels, beveiliging/auth-restmeldingen, databehoud en backups, geïsoleerde previewdatabase met migraties, mobiele gebruikerstest, en goedkeuring door eigenaar. Geen bestaande productie-roosters of personeelsgegevens gebruikt; publicatie buiten testomgeving blijft expliciet geblokkeerd.
+
+Testresultaat van deze uitbreiding: TypeScript, 19 unit-, 12 database- en 1 HTTP-test groen; echte .xlsx-datum/tijdcellen, CSV met BOM en puntkomma/komma, preview en overschrijfbevestiging, HTTP-upload en autorisatie, reviewverval, herberekening/undo, verlofconflict, ruil met versiehistorie. Vijf migraties lokaal up-to-date, schema-diff leeg, Next-productiebuild groen. Npm-audit productieafhankelijkheden: nog 5 meldingen (2 high, 3 moderate, geen critical), geen extra meldingen ten opzichte van voorgaande versie. Dit is geen volledige securitytoets.

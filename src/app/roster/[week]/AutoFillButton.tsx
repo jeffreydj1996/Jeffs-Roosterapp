@@ -5,22 +5,26 @@ export default function AutoFillButton({
   weekId,
   week,
   canPublish,
+  reviewRequested,
 }: {
   weekId: number;
   week: string;
   canPublish: boolean;
+  reviewRequested: boolean;
 }) {
   const [busy, setBusy] = useState(false),
     [message, setMessage] = useState("");
   const router = useRouter();
-  async function action(publish: boolean) {
+  async function action(mode: "fill" | "review" | "publish") {
     setBusy(true);
     setMessage("");
     try {
       const res = await fetch(
-        publish
+        mode === "publish"
           ? `/api/weeks/${week}/publish`
-          : `/api/roster/auto-fill?weekId=${weekId}`,
+          : mode === "review"
+            ? `/api/roster/review?weekId=${weekId}`
+            : `/api/roster/auto-fill?weekId=${weekId}`,
         { method: "POST" },
       );
       const j = await res.json();
@@ -32,9 +36,11 @@ export default function AutoFillButton({
         return;
       }
       setMessage(
-        publish
+        mode === "publish"
           ? "Rooster gepubliceerd."
-          : `${j.created} plaatsen ingevuld, ${j.unfilled.reduce((n: number, x: { open: number }) => n + x.open, 0)} open. ${j.status === "best-found" ? "Beste gevonden resultaat binnen de zoekgrens." : ""}`,
+          : mode === "review"
+            ? "Rooster ter review gestuurd. Na wijzigingen opnieuw controleren."
+            : `${j.created} plaatsen ingevuld, ${j.unfilled.reduce((n: number, x: { open: number }) => n + x.open, 0)} open. ${j.status === "best-found" ? "Beste gevonden resultaat binnen de zoekgrens." : ""}`,
       );
       router.refresh();
     } catch {
@@ -49,13 +55,20 @@ export default function AutoFillButton({
         <button
           disabled={busy}
           className="bg-accent text-white rounded px-4 py-2"
-          onClick={() => void action(false)}
+          onClick={() => void action("fill")}
         >
           Vul open plaatsen
         </button>
+        <button
+          disabled={busy}
+          className="border rounded px-4 py-2"
+          onClick={() => void action("review")}
+        >
+          Ter review sturen
+        </button>
         {canPublish && (
           <button
-            disabled={busy}
+            disabled={busy || !reviewRequested}
             className="border rounded px-4 py-2"
             onClick={() => {
               if (
@@ -63,7 +76,7 @@ export default function AutoFillButton({
                   "Rooster publiceren en beschikbaarheid vergrendelen?",
                 )
               )
-                void action(true);
+                void action("publish");
             }}
           >
             Publiceer

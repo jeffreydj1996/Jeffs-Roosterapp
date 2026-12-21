@@ -4,6 +4,7 @@ import { createServer } from "node:net";
 import { spawn } from "node:child_process";
 import prisma from "../../src/lib/db";
 import { assertTestDb } from "../../scripts/test-db-guard";
+import { weekDates } from "../../src/lib/isoWeek";
 import { makeFixture } from "../../scripts/fixtures";
 assertTestDb();
 const base = "http://127.0.0.1:3100";
@@ -197,8 +198,55 @@ test("real HTTP: email magic link, session, employee-only access, origin guard",
     assert.ok(
       plannerHtml.includes("Medewerkersplanning") &&
         plannerHtml.includes("Weektemplates") &&
-        plannerHtml.includes("Diensten en bezetting"),
+        plannerHtml.includes("Diensten en bezetting") &&
+        plannerHtml.includes("Beschikbaarheid importeren") &&
+        plannerHtml.includes("Gecontroleerd herberekenen"),
     );
+    const csv =
+      "medewerker,datum,beschikbaarheid,tijd\n" +
+      weekDates(2026, 52)
+        .map((d) => `${f.team[0].email},${d},ALL_DAY,`)
+        .join("\n");
+    const form = (action: string, token?: string) => {
+      const body = new FormData();
+      body.set("file", new File([csv], "test.csv", { type: "text/csv" }));
+      body.set("action", action);
+      if (token) body.set("token", token);
+      return body;
+    };
+    const importPath =
+      base + `/api/roster/availability-import?weekId=${f.week.id}`;
+    const upload = (cookie: string, action: string, token?: string) =>
+      fetch(importPath, {
+        method: "POST",
+        headers: { cookie, origin: base },
+        body: form(action, token),
+      });
+    assert.equal((await upload(jar.header(), "preview")).status, 403);
+    const preview = await upload(managerCookie, "preview");
+    assert.equal(preview.status, 200, log);
+    const previewJson = await preview.json();
+    assert.deepEqual(previewJson.errors, []);
+    assert.equal(previewJson.people.length, 1);
+    assert.equal(
+      await prisma.availabilityItem.count({
+        where: { weekAvailId: f.availability.id },
+      }),
+      0,
+    );
+    const applied = await upload(managerCookie, "apply", previewJson.token);
+    assert.equal(applied.status, 200, log);
+    assert.equal(
+      await prisma.availabilityItem.count({
+        where: { weekAvailId: f.availability.id },
+      }),
+      7,
+    );
+    const reqPage = await fetch(base + "/requests", {
+      headers: { cookie: jar.header() },
+    });
+    assert.equal(reqPage.status, 200);
+    assert.ok((await reqPage.text()).includes("Verlof aanvragen"));
     const shift = await prisma.shift.findFirstOrThrow({
       where: { weekId: f.week.id, role: "bediening" },
     });

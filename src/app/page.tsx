@@ -27,6 +27,9 @@ export default async function Dashboard() {
         <Link href={`/roster/${week}`} className="underline">
           Weekrooster
         </Link>
+        <Link href="/requests" className="underline">
+          Verlof en ruilen
+        </Link>
         {canPublish(actor) && (
           <Link href="/settings" className="underline">
             Instellingen
