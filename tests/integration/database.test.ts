@@ -21,7 +21,12 @@ import {
 import { leaveRequest, swapRequest } from "../../src/lib/requests";
 import { autoFillWeek, publishWeek, createShift } from "../../src/lib/rules";
 import { saveProfile } from "../../src/lib/profile-service";
-import { weekDates } from "../../src/lib/isoWeek";
+import {
+  addDays,
+  getCurrentIsoWeek,
+  formatIsoWeek,
+  weekDates,
+} from "../../src/lib/isoWeek";
 assertTestDb();
 let f: Awaited<ReturnType<typeof makeFixture>>,
   other: Awaited<ReturnType<typeof makeFixture>>;
@@ -445,9 +450,20 @@ test("recalculation preview preserves manual/locked, rejects stale, applies only
   await requestReview(x.manager, x.next.id);
   assert.equal((await publishWeek(x.admin, "2026-W53")).ok, true);
 });
+// Request workflows are time-sensitive: test a truly future week even when CI is rerun next year.
+async function futureWeek(companyId: number) {
+  const { isoYear, isoWeek } = getCurrentIsoWeek(addDays(new Date(), 28));
+  const key = { companyId, isoYear, isoWeek };
+  return prisma.week.upsert({
+    where: { companyId_isoYear_isoWeek: key },
+    create: key,
+    update: {},
+  });
+}
 test("leave request is scoped, prohibits self-approval and protects existing shifts", async () => {
   const x = await makeFixture(prisma);
-  const date = weekDates(2026, 53)[0];
+  const week = await futureWeek(x.company.id);
+  const date = weekDates(week.isoYear, week.isoWeek)[0];
   await leaveRequest(x.team[0], { action: "create", start: date, end: date });
   const l = await prisma.leave.findFirstOrThrow({
     where: { userId: x.team[0].id },
@@ -457,7 +473,7 @@ test("leave request is scoped, prohibits self-approval and protects existing shi
     404,
   );
   await rejects(leaveRequest(x.team[0], { action: "approve", id: l.id }), 403);
-  const s = await createShift(x.manager, x.next.id, {
+  const s = await createShift(x.manager, week.id, {
     date,
     role: "bediening",
     start: "10:00",
@@ -465,13 +481,13 @@ test("leave request is scoped, prohibits self-approval and protects existing shi
     requiredCount: 1,
     breakMinutes: 30,
   });
-  await editRoster(x.manager, x.next.id, {
+  await editRoster(x.manager, week.id, {
     action: "assign",
     shiftId: s.id,
     userId: x.team[0].id,
   });
   await rejects(leaveRequest(x.manager, { action: "approve", id: l.id }), 409);
-  await editRoster(x.manager, x.next.id, {
+  await editRoster(x.manager, week.id, {
     action: "remove",
     shiftId: s.id,
     userId: x.team[0].id,
@@ -482,7 +498,7 @@ test("leave request is scoped, prohibits self-approval and protects existing shi
     "APPROVED",
   );
   await rejects(
-    editRoster(x.manager, x.next.id, {
+    editRoster(x.manager, week.id, {
       action: "assign",
       shiftId: s.id,
       userId: x.team[0].id,
@@ -492,7 +508,8 @@ test("leave request is scoped, prohibits self-approval and protects existing shi
 });
 test("mutually accepted published swap is validated, versioned and tenant-scoped", async () => {
   const x = await makeFixture(prisma),
-    dates = weekDates(2026, 53);
+    week = await futureWeek(x.company.id),
+    dates = weekDates(week.isoYear, week.isoWeek);
   const demand = {
     role: "bediening",
     start: "10:00",
@@ -500,23 +517,26 @@ test("mutually accepted published swap is validated, versioned and tenant-scoped
     requiredCount: 1,
     breakMinutes: 30,
   };
-  const a = await createShift(x.manager, x.next.id, {
+  const a = await createShift(x.manager, week.id, {
       ...demand,
       date: dates[0],
     }),
-    b = await createShift(x.manager, x.next.id, { ...demand, date: dates[2] });
-  await editRoster(x.manager, x.next.id, {
+    b = await createShift(x.manager, week.id, { ...demand, date: dates[2] });
+  await editRoster(x.manager, week.id, {
     action: "assign",
     shiftId: a.id,
     userId: x.team[0].id,
   });
-  await editRoster(x.manager, x.next.id, {
+  await editRoster(x.manager, week.id, {
     action: "assign",
     shiftId: b.id,
     userId: x.team[1].id,
   });
-  await requestReview(x.manager, x.next.id);
-  assert.equal((await publishWeek(x.admin, "2026-W53")).ok, true);
+  await requestReview(x.manager, week.id);
+  assert.equal(
+    (await publishWeek(x.admin, formatIsoWeek(week.isoYear, week.isoWeek))).ok,
+    true,
+  );
   const aa = await prisma.assignment.findFirstOrThrow({
       where: { shiftId: a.id },
     }),
@@ -553,7 +573,7 @@ test("mutually accepted published swap is validated, versioned and tenant-scoped
     x.team[0].id,
   );
   assert.equal(
-    await prisma.rosterRevision.count({ where: { weekId: x.next.id } }),
+    await prisma.rosterRevision.count({ where: { weekId: week.id } }),
     2,
   );
   assert.equal(
