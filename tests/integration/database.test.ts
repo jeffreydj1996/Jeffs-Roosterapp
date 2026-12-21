@@ -195,3 +195,114 @@ test("beheer kan een uitgenodigd account met onafhankelijk werkprofiel aanmaken;
     400,
   );
 });
+import { editRoster } from "../../src/lib/roster-editor";
+import { saveWeekTemplate, applyTemplate } from "../../src/lib/templates";
+test("editor enforces role, individual and team rules and preserves locked assignments", async () => {
+  const fixture = await makeFixture(prisma);
+  const { manager, admin, team, next } = fixture;
+  await prisma.user.update({
+    where: { id: manager.id },
+    data: { isMentor: true, isShiftleader: true },
+  });
+  await prisma.user.update({
+    where: { id: team[0].id },
+    data: { requiresMentor: true },
+  });
+  const d = {
+    date: weekDates(2026, 53)[0],
+    role: "bediening",
+    start: "10:00",
+    end: "16:00",
+    requiredCount: 2,
+    breakMinutes: 30,
+    minLeaders: 1,
+    mentorCapacity: 1,
+  };
+  const s = await createShift(manager, next.id, d);
+  const act = (action: string, userId: number) =>
+    editRoster(manager, next.id, { action, shiftId: s.id, userId });
+  await rejects(
+    editRoster(team[0], next.id, {
+      action: "assign",
+      shiftId: s.id,
+      userId: team[0].id,
+    }),
+    403,
+  );
+  await rejects(
+    editRoster(other.manager, next.id, {
+      action: "assign",
+      shiftId: s.id,
+      userId: team[0].id,
+    }),
+    404,
+  );
+  await rejects(act("assign", team[0].id), 409);
+  await act("assign", manager.id);
+  await act("assign", team[0].id);
+  await rejects(act("remove", manager.id), 409);
+  await act("lock", team[0].id);
+  await rejects(act("remove", team[0].id), 423);
+  await rejects(
+    editRoster(manager, next.id, { action: "delete", shiftId: s.id }),
+    409,
+  );
+  await act("unlock", team[0].id);
+  await act("remove", team[0].id);
+  await act("remove", manager.id);
+  await editRoster(manager, next.id, {
+    action: "update",
+    shiftId: s.id,
+    demand: { ...d, requiredCount: 3 },
+  });
+  assert.equal(
+    (await prisma.shift.findUniqueOrThrow({ where: { id: s.id } }))
+      .requiredCount,
+    3,
+  );
+  await editRoster(manager, next.id, { action: "delete", shiftId: s.id });
+  assert.equal(await prisma.shift.findUnique({ where: { id: s.id } }), null);
+});
+test("template previews are non-destructive, stale previews rejected, append idempotent and assigned days protected", async () => {
+  const x = await makeFixture(prisma);
+  const template = await saveWeekTemplate(x.admin, x.week.id, "Weekvoorbeeld");
+  await rejects(saveWeekTemplate(x.manager, x.week.id, "Geen toegang"), 403);
+  const dates = [weekDates(2026, 53)[0]],
+    opts = { templateId: template.id, dates, mode: "append" };
+  const p = await applyTemplate(x.manager, x.next.id, opts);
+  assert.equal(p.add.length, 2);
+  assert.equal(await prisma.shift.count({ where: { weekId: x.next.id } }), 0);
+  await rejects(applyTemplate(other.manager, x.next.id, opts), 404);
+  await applyTemplate(x.manager, x.next.id, { ...opts, token: p.token }, true);
+  assert.equal(await prisma.shift.count({ where: { weekId: x.next.id } }), 2);
+  await rejects(
+    applyTemplate(x.manager, x.next.id, { ...opts, token: p.token }, true),
+    409,
+  );
+  const again = await applyTemplate(x.manager, x.next.id, opts);
+  assert.equal(again.add.length, 0);
+  assert.equal(again.skipped, 2);
+  const s = await prisma.shift.findFirstOrThrow({
+    where: { weekId: x.next.id, role: "bediening" },
+  });
+  await editRoster(x.manager, x.next.id, {
+    action: "assign",
+    shiftId: s.id,
+    userId: x.manager.id,
+  });
+  const replace = await applyTemplate(x.manager, x.next.id, {
+    ...opts,
+    mode: "replace",
+  });
+  assert.equal(replace.blocked, true);
+  await rejects(
+    applyTemplate(
+      x.manager,
+      x.next.id,
+      { ...opts, mode: "replace", token: replace.token },
+      true,
+    ),
+    409,
+  );
+  assert.equal(await prisma.assignment.count({ where: { shiftId: s.id } }), 1);
+});

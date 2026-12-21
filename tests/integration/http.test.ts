@@ -180,6 +180,59 @@ test("real HTTP: email magic link, session, employee-only access, origin guard",
     assert.equal(cross.status, 403);
     const anon = await fetch(base + `/api/availability/${f.availability.id}`);
     assert.equal(anon.status, 401);
+    const managerToken = `manager-smoke-${f.manager.id}`;
+    await prisma.session.create({
+      data: {
+        sessionToken: managerToken,
+        userId: f.manager.id,
+        expires: new Date(Date.now() + 3600000),
+      },
+    });
+    const managerCookie = `next-auth.session-token=${managerToken}`;
+    const plannerPage = await fetch(base + "/roster/2026-W52", {
+      headers: { cookie: managerCookie },
+    });
+    const plannerHtml = await plannerPage.text();
+    assert.equal(plannerPage.status, 200, log);
+    assert.ok(
+      plannerHtml.includes("Medewerkersplanning") &&
+        plannerHtml.includes("Weektemplates") &&
+        plannerHtml.includes("Diensten en bezetting"),
+    );
+    const shift = await prisma.shift.findFirstOrThrow({
+      where: { weekId: f.week.id, role: "bediening" },
+    });
+    const editorPath = base + `/api/roster/editor?weekId=${f.week.id}`;
+    const editBody = JSON.stringify({
+      action: "assign",
+      shiftId: shift.id,
+      userId: f.manager.id,
+    });
+    const employeeEdit = await fetch(editorPath, {
+      method: "POST",
+      headers: {
+        cookie: jar.header(),
+        origin: base,
+        "content-type": "application/json",
+      },
+      body: editBody,
+    });
+    assert.equal(employeeEdit.status, 403);
+    const managerEdit = await fetch(editorPath, {
+      method: "POST",
+      headers: {
+        cookie: managerCookie,
+        origin: base,
+        "content-type": "application/json",
+      },
+      body: editBody,
+    });
+    assert.equal(managerEdit.status, 200, log);
+    assert.ok(
+      await prisma.assignment.findUnique({
+        where: { shiftId_userId: { shiftId: shift.id, userId: f.manager.id } },
+      }),
+    );
   } finally {
     child.kill();
     await new Promise<void>((resolve) => {

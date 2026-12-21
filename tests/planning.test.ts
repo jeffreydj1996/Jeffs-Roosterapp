@@ -290,3 +290,40 @@ test("bounded search is reproducible with 12 workers across a week; best-found s
   assert.deepEqual(validateSchedule(i, a.assignments), []);
   assert.equal(a.status, "best-found");
 });
+test("team coverage: learner cannot be scheduled alone, mentor capacity is enforced", () => {
+  const s = shift(1, { requiredCount: 3, mentorCapacity: 1, minLeaders: 1 });
+  const workers = [
+    emp(1, { requiresMentor: true }),
+    emp(2, { requiresMentor: true }),
+    emp(3, { isMentor: true, isShiftleader: true }),
+  ];
+  const i = input(workers, [s]);
+  const result = optimize(i);
+  assert.equal(result.assignments.length, 2);
+  assert.ok(result.assignments.some((a) => a.userId === 3));
+  assert.deepEqual(validateSchedule(i, result.assignments), []);
+  assert.ok(
+    validateSchedule(i, [{ shiftId: 1, userId: 1, locked: false }]).some(
+      (v) => v.code === "MENTOR_COVERAGE",
+    ),
+  );
+  assert.equal(
+    optimize(input([emp(1, { requiresMentor: true })], [shift(1)])).assignments
+      .length,
+    0,
+  );
+});
+test("leader coverage is preferred and independently required at publication", () => {
+  const i = input(
+    [emp(1), emp(2, { isShiftleader: true })],
+    [shift(1, { requiredCount: 1, minLeaders: 1 })],
+  );
+  assert.equal(optimize(i).assignments[0].userId, 2);
+  const missing = [{ shiftId: 1, userId: 1, locked: false }];
+  assert.deepEqual(validateSchedule(i, missing), []);
+  assert.ok(
+    validateSchedule(i, missing, { requireCoverage: true }).some(
+      (v) => v.code === "SHIFTLEADER_COVERAGE",
+    ),
+  );
+});

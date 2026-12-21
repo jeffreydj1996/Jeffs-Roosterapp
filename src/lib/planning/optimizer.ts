@@ -1,6 +1,12 @@
-import { eligibility, conflicts, prepare, validateSchedule } from "./validator";
+import {
+  eligibility,
+  conflicts,
+  prepare,
+  validateSchedule,
+  teamIssues,
+} from "./validator";
 import type { PlanningInput, Placement, PreparedShift } from "./types";
-export const ENGINE_VERSION = "2.0.0-foundation";
+export const ENGINE_VERSION = "2.1.0-team-coverage";
 const cmp = (a: number[], b: number[]) => {
   for (let i = 0; i < a.length; i++) {
     if (a[i] !== b[i]) return a[i] - b[i];
@@ -12,6 +18,10 @@ export function optimize(input: PlanningInput, nodeLimit = 40_000) {
   const shifts = prepare(input),
     employees = [...input.employees].sort((a, b) => a.id - b.id),
     employeeById = new Map(employees.map((e) => [e.id, e]));
+  const hasTeamRules = input.shifts.some(
+    (s) =>
+      s.editable && ((s.minLeaders ?? 0) > 0 || (s.mentorCapacity ?? 0) > 0),
+  );
   const invalid = validateSchedule(input, input.existing);
   if (invalid.length)
     return {
@@ -54,7 +64,7 @@ export function optimize(input: PlanningInput, nodeLimit = 40_000) {
     };
   const placed = [...input.existing];
   let best: Placement[] = [],
-    bestScore = [-1, -1, -Infinity, -Infinity, -Infinity],
+    bestScore = [-1, -1, -Infinity, -Infinity, -Infinity, -Infinity],
     nodes = 0,
     limited = false;
   function score(newItems: Placement[]) {
@@ -90,6 +100,11 @@ export function optimize(input: PlanningInput, nodeLimit = 40_000) {
     return [
       regular,
       newItems.length - regular,
+      hasTeamRules
+        ? -teamIssues(input, scheduled)
+            .filter((x) => x.code === "SHIFTLEADER_COVERAGE")
+            .reduce((n, x) => n + x.missing, 0)
+        : 0,
       -targetDeviation,
       preferred,
       -loadSquare,
@@ -101,7 +116,12 @@ export function optimize(input: PlanningInput, nodeLimit = 40_000) {
       .get(s.id)!
       .filter(
         (id) =>
-          conflicts(employeeById.get(id)!, s, placed, shifts).length === 0,
+          conflicts(employeeById.get(id)!, s, placed, shifts).length === 0 &&
+          (!hasTeamRules ||
+            !teamIssues(input, [
+              ...placed,
+              { shiftId: s.id, userId: id, locked: false },
+            ]).some((x) => x.code === "MENTOR_COVERAGE")),
       );
     ids.sort(
       (a, b) =>
@@ -137,6 +157,11 @@ export function optimize(input: PlanningInput, nodeLimit = 40_000) {
     )
       return;
     if (index === needs.length) {
+      if (
+        hasTeamRules &&
+        teamIssues(input, placed).some((x) => x.code === "MENTOR_COVERAGE")
+      )
+        return;
       const fresh = placed.slice(input.existing.length),
         s = score(fresh);
       if (cmp(s, bestScore) > 0) {
@@ -199,5 +224,6 @@ export function optimize(input: PlanningInput, nodeLimit = 40_000) {
     violations: [],
     unfilled,
     nodes,
+    teamWarnings: teamIssues(input, final),
   };
 }

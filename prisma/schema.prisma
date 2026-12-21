@@ -83,10 +83,11 @@ model User {
   preferShift ShiftPreference? @relation("UserToShiftPreference")
 
   // Flags
-  whatsappOptIn Boolean @default(false)
-  hasFixedDays  Boolean @default(false)
-  isMentor      Boolean @default(false)
-  isShiftleader Boolean @default(false)
+  whatsappOptIn  Boolean @default(false)
+  hasFixedDays   Boolean @default(false)
+  isMentor       Boolean @default(false)
+  requiresMentor Boolean @default(false)
+  isShiftleader  Boolean @default(false)
 
   // App relations
   availabilityWeeks AvailabilityWeek[]
@@ -249,6 +250,9 @@ model ShiftTemplateItem {
   requiredSkills Json?
   minCount       Int?
   maxCount       Int?
+  breakMinutes   Int    @default(0)
+  minLeaders     Int    @default(0)
+  mentorCapacity Int    @default(0)
 
   shifts Shift[] // inverse relation
 }
@@ -268,6 +272,8 @@ model Shift {
   status         ShiftStatus @default(DRAFT)
   requiredCount  Int         @default(1)
   breakMinutes   Int         @default(0)
+  minLeaders     Int         @default(0)
+  mentorCapacity Int         @default(0)
 
   templateItemId Int?
   templateItem   ShiftTemplateItem? @relation(fields: [templateItemId], references: [id])

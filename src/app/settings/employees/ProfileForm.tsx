@@ -10,6 +10,9 @@ type Profile = {
   planningEnabled: boolean;
   workRoles: string[];
   skills: string[];
+  isMentor: boolean;
+  isShiftleader: boolean;
+  requiresMentor: boolean;
   contractStart: string | null;
   contractEnd: string | null;
   targetWeeklyMinutes: number | null;
@@ -25,6 +28,9 @@ const empty = {
   planningEnabled: false,
   workRoles: [],
   skills: [],
+  isMentor: false,
+  isShiftleader: false,
+  requiresMentor: false,
   contractStart: null,
   contractEnd: null,
   targetWeeklyMinutes: null,
@@ -72,6 +78,9 @@ export default function ProfileForm({ profile }: { profile?: Profile }) {
           planningEnabled: f.has("planningEnabled"),
           workRoles: list("workRoles"),
           skills: list("skills"),
+          isMentor: f.has("isMentor"),
+          isShiftleader: f.has("isShiftleader"),
+          requiresMentor: f.has("requiresMentor"),
           contractStart: f.get("contractStart") || null,
           contractEnd: f.get("contractEnd") || null,
           targetWeeklyMinutes: hours("targetWeeklyMinutes"),
@@ -175,6 +184,29 @@ export default function ProfileForm({ profile }: { profile?: Profile }) {
             defaultChecked={p.planningEnabled}
           />{" "}
           Inzetbaar voor planning
+        </label>
+      </div>
+      <h3 className="font-medium">Teamkwalificaties</h3>
+      <div className="flex gap-4 flex-wrap">
+        <label>
+          <input name="isMentor" type="checkbox" defaultChecked={p.isMentor} />{" "}
+          Mentor
+        </label>
+        <label>
+          <input
+            name="isShiftleader"
+            type="checkbox"
+            defaultChecked={p.isShiftleader}
+          />{" "}
+          Shiftleader
+        </label>
+        <label>
+          <input
+            name="requiresMentor"
+            type="checkbox"
+            defaultChecked={p.requiresMentor}
+          />{" "}
+          Leerling (begeleiding vereist)
         </label>
       </div>
       <h3 className="font-medium">Vaste beschikbaarheid</h3>

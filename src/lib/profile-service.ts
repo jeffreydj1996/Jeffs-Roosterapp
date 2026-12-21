@@ -106,6 +106,15 @@ export async function saveProfile(
       time: timed ? (f.time as string) : null,
     });
   }
+  for (const key of ["isMentor", "requiresMentor", "isShiftleader"]) {
+    if (b[key] !== undefined && typeof b[key] !== "boolean")
+      throw new ApiError(400, "Ongeldige teamkwalificatie");
+  }
+  if (b.isMentor === true && b.requiresMentor === true)
+    throw new ApiError(
+      400,
+      "Een leerling kan niet tegelijk als mentor worden ingezet",
+    );
   const data = {
     name: b.name.trim(),
     active: b.active,
@@ -118,6 +127,13 @@ export async function saveProfile(
     maxWeeklyMinutes,
     maxDailyMinutes,
     minRestMinutes,
+    ...(typeof b.isMentor === "boolean" ? { isMentor: b.isMentor } : {}),
+    ...(typeof b.isShiftleader === "boolean"
+      ? { isShiftleader: b.isShiftleader }
+      : {}),
+    ...(typeof b.requiresMentor === "boolean"
+      ? { requiresMentor: b.requiresMentor }
+      : {}),
   };
   let email = "";
   if (id === null) {
@@ -141,6 +157,11 @@ export async function saveProfile(
         where: { id, companyId: actor.companyId },
       });
       if (!old) throw new ApiError(404, "Medewerker niet gevonden");
+      if (
+        (data.isMentor ?? old.isMentor) &&
+        (data.requiresMentor ?? old.requiresMentor)
+      )
+        throw new ApiError(400, "Een leerling kan niet tegelijk mentor zijn");
       if (
         data.active !== old.active &&
         (old.id === actor.id ||

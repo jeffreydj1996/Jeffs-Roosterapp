@@ -92,6 +92,9 @@ export async function loadPlanningInput(
         end: l.end.getTime(),
       })),
       preferredRole: u.preferShift?.preferred,
+      isMentor: u.isMentor,
+      isShiftleader: u.isShiftleader,
+      requiresMentor: u.requiresMentor,
     };
   });
   const shifts: ShiftNeed[] = rows.map((s) => ({
@@ -102,6 +105,8 @@ export async function loadPlanningInput(
     end: s.end,
     breakMinutes: s.breakMinutes,
     requiredCount: s.requiredCount,
+    minLeaders: s.minLeaders,
+    mentorCapacity: s.mentorCapacity,
     requiredSkills:
       s.requiredSkills === null
         ? []

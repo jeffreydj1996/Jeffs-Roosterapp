@@ -47,7 +47,12 @@ export function eligibility(
     s.requiredSkills.some((skill) => !e.skills.includes(skill))
   )
     result.push("QUALIFICATION");
-  if (!s.interval || !isInt(s.requiredCount, 1, 20) || !s.role)
+  if (
+    !s.interval ||
+    !validTeamSettings(s) ||
+    !isInt(s.requiredCount, 1, 20) ||
+    !s.role
+  )
     result.push("INVALID_SHIFT");
   const i = s.interval;
   if (!i) return result;
@@ -67,6 +72,8 @@ export function eligibility(
     )
   )
     result.push("CONTRACT");
+  if (e.requiresMentor && !(s.mentorCapacity ?? 0))
+    result.push("MENTOR_REQUIRED");
   if (!fitsAvailability(e, s)) result.push("AVAILABILITY");
   if (e.leaves.some((l) => l.start < i.end && i.start < l.end))
     result.push("LEAVE");
@@ -124,6 +131,58 @@ export function conflicts(
   }
   return [...result];
 }
+export function validTeamSettings(s: {
+  requiredCount: number;
+  minLeaders?: number;
+  mentorCapacity?: number;
+}) {
+  return (
+    isInt(s.minLeaders ?? 0, 0, s.requiredCount) &&
+    isInt(s.mentorCapacity ?? 0, 0, 5)
+  );
+}
+// Explicitly scoped to one shift group: each member covers the same time interval.
+// A learner cannot supervise another learner. Stand-by is not counted across groups.
+export function teamIssues(input: PlanningInput, placements: Placement[]) {
+  const employees = new Map(input.employees.map((e) => [e.id, e]));
+  const grouped = new Map<number, Set<number>>();
+  for (const p of placements) {
+    if (!grouped.has(p.shiftId)) grouped.set(p.shiftId, new Set());
+    grouped.get(p.shiftId)!.add(p.userId);
+  }
+  const issues: { code: string; shiftId: number; missing: number }[] = [];
+  for (const s of input.shifts)
+    if (s.editable) {
+      const team = [...(grouped.get(s.id) ?? [])]
+        .map((id) => employees.get(id))
+        .filter(
+          (e) =>
+            e?.active && e.planningEnabled && e.companyId === input.companyId,
+        );
+      const trainees = team.filter((e) => e?.requiresMentor).length;
+      const mentors = team.filter(
+        (e) => e?.isMentor && !e.requiresMentor,
+      ).length;
+      const leaders = team.filter(
+        (e) => e?.isShiftleader && !e.requiresMentor,
+      ).length;
+      const lackMentor = trainees - mentors * (s.mentorCapacity ?? 0),
+        lackLead = (s.minLeaders ?? 0) - leaders;
+      if (lackMentor > 0)
+        issues.push({
+          code: "MENTOR_COVERAGE",
+          shiftId: s.id,
+          missing: lackMentor,
+        });
+      if (lackLead > 0)
+        issues.push({
+          code: "SHIFTLEADER_COVERAGE",
+          shiftId: s.id,
+          missing: lackLead,
+        });
+    }
+  return issues;
+}
 export function validateSchedule(
   input: PlanningInput,
   placements: Placement[],
@@ -141,7 +200,12 @@ export function validateSchedule(
   // Do not revalidate history availability/contracts; it remains a constraint for new work.
   for (const s of shifts.values())
     if (s.editable) {
-      if (!s.interval || !isInt(s.requiredCount, 1, 20) || !s.role)
+      if (
+        !s.interval ||
+        !validTeamSettings(s) ||
+        !isInt(s.requiredCount, 1, 20) ||
+        !s.role
+      )
         add("INVALID_SHIFT", s.id);
       const count = placements.filter((p) => p.shiftId === s.id).length;
       if (count > s.requiredCount) add("OVER_CAPACITY", s.id);
@@ -166,6 +230,9 @@ export function validateSchedule(
     ])
       add(code, s.id, e.id);
   }
+  for (const issue of teamIssues(input, placements))
+    if (issue.code === "MENTOR_COVERAGE" || requireCoverage)
+      add(issue.code, issue.shiftId);
   for (const old of input.existing)
     if (
       !placements.some(

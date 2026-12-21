@@ -1,5 +1,7 @@
 import AutoFillButton from "./AutoFillButton";
 import ShiftForm from "./ShiftForm";
+import ShiftEditor from "./ShiftEditor";
+import TemplatePanel from "./TemplatePanel";
 import { currentActor } from "@/lib/actor";
 import { canPlan, canPublish } from "@/lib/access";
 import prisma from "@/lib/db";
@@ -15,6 +17,15 @@ import {
 import { interval } from "@/lib/planning/time";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
+const dayName = (d: string) =>
+  new Date(d + "T00:00:00Z").toLocaleDateString("nl-NL", {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    timeZone: "UTC",
+  });
+const hours = (n: number) =>
+  `${(n / 60).toLocaleString("nl-NL", { maximumFractionDigits: 1 })} u`;
 export default async function RosterPage({
   params,
 }: {
@@ -56,7 +67,17 @@ export default async function RosterPage({
               id: true,
               locked: true,
               userId: true,
-              user: { select: { name: true, email: true } },
+              user: {
+                select: {
+                  name: true,
+                  email: true,
+                  isMentor: true,
+                  isShiftleader: true,
+                  requiresMentor: true,
+                  active: true,
+                  planningEnabled: true,
+                },
+              },
             },
           },
         },
@@ -65,144 +86,360 @@ export default async function RosterPage({
     },
   });
   const dates = weekDates(isoYear, isoWeek),
-    previous = addDays(start, -7),
+    prev = addDays(start, -7),
     next = addDays(start, 7),
-    prevParam = formatIsoWeek(getIsoYear(previous), getIsoWeek(previous)),
+    prevParam = formatIsoWeek(getIsoYear(prev), getIsoWeek(prev)),
     nextParam = formatIsoWeek(getIsoYear(next), getIsoWeek(next));
-  const roles = planner
-    ? Array.from(
-        new Set(
-          (
-            await prisma.user.findMany({
-              where: {
-                companyId: actor.companyId,
-                active: true,
-                planningEnabled: true,
-              },
-              select: { workRoles: true },
-            })
-          ).flatMap((u) => u.workRoles),
-        ),
-      ).sort()
+  const workers = planner
+    ? (
+        await prisma.user.findMany({
+          where: {
+            companyId: actor.companyId,
+            OR: [
+              { active: true, planningEnabled: true },
+              ...(week
+                ? [{ Assignment: { some: { shift: { weekId: week.id } } } }]
+                : []),
+            ],
+          },
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            workRoles: true,
+            isMentor: true,
+            requiresMentor: true,
+            isShiftleader: true,
+            targetWeeklyMinutes: true,
+            active: true,
+            planningEnabled: true,
+          },
+          orderBy: [{ name: "asc" }, { id: "asc" }],
+        })
+      ).map((u) => ({ ...u, name: u.name ?? u.email }))
     : [];
+  const templates = planner
+    ? await prisma.shiftTemplateWeek.findMany({
+        where: { companyId: actor.companyId },
+        select: { id: true, name: true },
+        orderBy: { name: "asc" },
+      })
+    : [];
+  const roles = Array.from(new Set(workers.flatMap((w) => w.workRoles))).sort();
   const editable = planner && week?.state === "DRAFT" && !week.lockedAt;
-  const open =
-    week?.shifts.reduce(
-      (sum, s) => sum + Math.max(0, s.requiredCount - s.assignments.length),
+  const shifts = week?.shifts ?? [],
+    total = shifts.reduce((n, s) => n + s.requiredCount, 0),
+    filled = shifts.reduce(
+      (n, s) => n + Math.min(s.requiredCount, s.assignments.length),
       0,
-    ) ?? 0;
+    ),
+    open = total - filled;
+  const shiftMinutes = (s: (typeof shifts)[number]) =>
+    interval(dateKey(s.date), s.start, s.end, s.breakMinutes)?.paidMinutes ?? 0;
+  const teamGap = (s: (typeof shifts)[number]) => {
+    const team = s.assignments
+      .filter((a) => a.user.active && a.user.planningEnabled)
+      .map((a) => a.user);
+    return {
+      leaders: Math.max(
+        0,
+        s.minLeaders -
+          team.filter((e) => e.isShiftleader && !e.requiresMentor).length,
+      ),
+      mentors: Math.max(
+        0,
+        team.filter((e) => e.requiresMentor).length -
+          s.mentorCapacity *
+            team.filter((e) => e.isMentor && !e.requiresMentor).length,
+      ),
+    };
+  };
+  const teamOpen = shifts.filter((s) => {
+    const g = teamGap(s);
+    return g.leaders || g.mentors;
+  }).length;
   return (
-    <main className="p-4 space-y-4 max-w-6xl mx-auto">
-      <Link href="/" className="underline">
-        Dashboard
-      </Link>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="text-2xl font-semibold">
-          {planner ? "Weekrooster" : "Mijn rooster"} {param}
-        </h1>
-        <nav className="flex gap-4">
-          <Link className="underline" href={`/roster/${prevParam}`}>
-            Vorige week
+    <main className="p-4 md:p-8 max-w-[1500px] mx-auto space-y-5">
+      <header className="flex flex-wrap gap-4 items-end justify-between">
+        <div>
+          <Link href="/" className="text-sm text-accent underline">
+            Dashboard
           </Link>
-          <Link className="underline" href={`/roster/${nextParam}`}>
-            Volgende week
+          <h1 className="text-3xl font-semibold mt-2">
+            {planner ? "Weekrooster" : "Mijn rooster"}
+          </h1>
+          <p className="text-sm mt-1">
+            {dayName(dates[0])} – {dayName(dates[6])} · {param}
+          </p>
+        </div>
+        <nav className="flex gap-2">
+          <Link
+            className="border border-border rounded-md px-4 py-2"
+            href={`/roster/${prevParam}`}
+          >
+            ← Vorige
+          </Link>
+          <Link
+            className="border border-border rounded-md px-4 py-2"
+            href={`/roster/${nextParam}`}
+          >
+            Volgende →
           </Link>
         </nav>
-      </div>
+      </header>
       {!week ? (
         <p>Er is nog geen gepubliceerd rooster voor deze week.</p>
+      ) : !planner ? (
+        <section className="grid gap-3 max-w-2xl">
+          {dates.map((d) => (
+            <div
+              key={d}
+              className="border border-border bg-secondary p-4 rounded-lg"
+            >
+              <h2 className="font-medium">{dayName(d)}</h2>
+              {shifts
+                .filter((s) => dateKey(s.date) === d)
+                .map((s) => (
+                  <div key={s.id} className="flex gap-3 justify-between mt-2">
+                    <span>
+                      {s.role} · {s.start}–{s.end}
+                    </span>
+                    <span>{hours(shiftMinutes(s))}</span>
+                  </div>
+                ))}
+              {!shifts.some((s) => dateKey(s.date) === d) && (
+                <p className="text-sm opacity-70">Geen dienst</p>
+              )}
+            </div>
+          ))}
+        </section>
       ) : (
         <>
-          <p>
-            {week.state === "DRAFT" ? "Concept" : "Gepubliceerd"}
-            {planner ? ` · ${open} open plaatsen` : ""}
-          </p>
+          <section className="grid grid-cols-2 md:grid-cols-4 gap-3">
+            <div className="p-4 border border-border rounded-lg">
+              <p className="text-sm">Status</p>
+              <p className="font-semibold text-lg">
+                {week.state === "DRAFT" ? "Concept" : "Gepubliceerd"}
+              </p>
+            </div>
+            <div className="p-4 border border-border rounded-lg">
+              <p className="text-sm">Bezetting</p>
+              <p className="font-semibold text-lg">
+                {filled}/{total}
+              </p>
+            </div>
+            <div className="p-4 border border-border rounded-lg">
+              <p className="text-sm">Open plaatsen</p>
+              <p className="font-semibold text-lg text-accent">{open}</p>
+            </div>
+            <div className="p-4 border border-border rounded-lg">
+              <p className="text-sm">Teamdekking ontbreekt</p>
+              <p className="font-semibold text-lg">{teamOpen}</p>
+            </div>
+          </section>
           {editable && (
-            <>
+            <section className="space-y-3">
               <AutoFillButton
                 weekId={week.id}
                 week={param}
                 canPublish={canPublish(actor)}
               />
-              <ShiftForm weekId={week.id} dates={dates} roles={roles} />
-            </>
+              <div className="grid lg:grid-cols-2 gap-3">
+                <ShiftForm weekId={week.id} dates={dates} roles={roles} />
+                <TemplatePanel
+                  weekId={week.id}
+                  dates={dates}
+                  templates={templates}
+                  canSave={canPublish(actor)}
+                />
+              </div>
+            </section>
           )}
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr>
-                  {[
-                    "Datum",
-                    "Rol",
-                    "Tijd",
-                    "Geplande uren",
-                    ...(planner ? ["Bezetting", "Medewerkers"] : []),
-                  ].map((h) => (
-                    <th key={h} className="border border-border p-2">
-                      {h}
+          <section>
+            <h2 className="text-lg font-semibold mb-3">Medewerkersplanning</h2>
+            <div className="overflow-x-auto border border-border rounded-lg">
+              <table className="w-full text-sm text-left min-w-[1000px]">
+                <thead className="bg-secondary">
+                  <tr>
+                    <th className="sticky left-0 bg-secondary p-3 min-w-44">
+                      Medewerker
                     </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {dates.map((d) => {
-                  const shifts = week.shifts.filter(
-                    (s) => dateKey(s.date) === d,
-                  );
-                  return shifts.length ? (
-                    shifts.map((s) => {
-                      const duration = interval(
-                        d,
-                        s.start,
-                        s.end,
-                        s.breakMinutes,
-                      );
+                    {dates.map((d) => (
+                      <th
+                        key={d}
+                        className="p-3 min-w-28 border-l border-border"
+                      >
+                        {dayName(d)}
+                      </th>
+                    ))}
+                    <th className="p-3 min-w-28 border-l border-border">
+                      Gepland / doel
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {workers.map((w) => {
+                    const own = shifts.filter((s) =>
+                      s.assignments.some((a) => a.userId === w.id),
+                    );
+                    return (
+                      <tr key={w.id} className="border-t border-border">
+                        <th className="sticky left-0 bg-primary p-3 font-medium">
+                          {w.name}
+                          <span className="block text-xs opacity-70 font-normal">
+                            {[
+                              w.isShiftleader ? "SL" : "",
+                              w.isMentor ? "mentor" : "",
+                              w.requiresMentor ? "leerling" : "",
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </span>
+                        </th>
+                        {dates.map((d) => (
+                          <td
+                            key={d}
+                            className="p-2 border-l border-border align-top"
+                          >
+                            {own
+                              .filter((s) => dateKey(s.date) === d)
+                              .map((s) => (
+                                <a
+                                  href={`#shift-${s.id}`}
+                                  key={s.id}
+                                  className="block p-2 mb-1 bg-accent-weak rounded text-xs"
+                                >
+                                  <strong className="block">
+                                    {s.start}–{s.end}
+                                  </strong>
+                                  {s.role}
+                                  {s.assignments.find((a) => a.userId === w.id)
+                                    ?.locked
+                                    ? " · vast"
+                                    : ""}
+                                </a>
+                              ))}
+                          </td>
+                        ))}
+                        <td className="p-3 border-l border-border">
+                          {hours(own.reduce((n, s) => n + shiftMinutes(s), 0))}{" "}
+                          /{" "}
+                          {w.targetWeeklyMinutes === null
+                            ? "—"
+                            : hours(w.targetWeeklyMinutes)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+              {!workers.length && (
+                <p className="p-4">
+                  Nog geen planbare medewerkers. Voeg ze toe in Instellingen.
+                </p>
+              )}
+            </div>
+          </section>
+          <section>
+            <h2 className="text-lg font-semibold mb-3">
+              Diensten en bezetting
+            </h2>
+            <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+              {dates.map((d) => (
+                <article
+                  key={d}
+                  className="border border-border bg-secondary rounded-lg p-3 space-y-3"
+                >
+                  <h3 className="font-semibold capitalize">{dayName(d)}</h3>
+                  {shifts
+                    .filter((s) => dateKey(s.date) === d)
+                    .map((s) => {
+                      const gap = teamGap(s),
+                        missing = s.requiredCount - s.assignments.length,
+                        assigned = s.assignments.map((a) => ({
+                          userId: a.userId,
+                          name: a.user.name ?? a.user.email,
+                          locked: a.locked,
+                        }));
                       return (
-                        <tr key={s.id}>
-                          <td className="border p-2">{d}</td>
-                          <td className="border p-2">{s.role}</td>
-                          <td className="border p-2">
-                            {s.start} – {s.end}
-                          </td>
-                          <td className="border p-2">
-                            {duration
-                              ? (duration.paidMinutes / 60).toLocaleString(
-                                  "nl-NL",
-                                )
-                              : "Ongeldig"}
-                          </td>
-                          {planner && (
-                            <>
-                              <td className="border p-2">
-                                {s.assignments.length}/{s.requiredCount}
-                              </td>
-                              <td className="border p-2">
-                                {s.assignments
-                                  .map(
-                                    (a) =>
-                                      `${a.user.name || a.user.email}${a.locked ? " (vast)" : ""}`,
-                                  )
-                                  .join(", ") || "Open"}
-                              </td>
-                            </>
+                        <div
+                          id={`shift-${s.id}`}
+                          key={s.id}
+                          className="bg-primary border border-border rounded-md p-3 space-y-2 scroll-m-4"
+                        >
+                          <div className="flex justify-between gap-2">
+                            <div>
+                              <h4 className="font-medium">{s.role}</h4>
+                              <p className="text-sm">
+                                {s.start}–{s.end} · {hours(shiftMinutes(s))}
+                              </p>
+                            </div>
+                            <span
+                              className={
+                                missing
+                                  ? "text-accent font-semibold"
+                                  : "font-semibold"
+                              }
+                            >
+                              {s.assignments.length}/{s.requiredCount}
+                            </span>
+                          </div>
+                          {(gap.leaders > 0 || gap.mentors > 0) && (
+                            <p className="text-sm text-accent">
+                              {gap.leaders
+                                ? `${gap.leaders} shiftleader(s) tekort. `
+                                : ""}
+                              {gap.mentors
+                                ? `${gap.mentors} leerling(en) zonder begeleiding.`
+                                : ""}
+                            </p>
                           )}
-                        </tr>
+                          <p className="text-sm">
+                            {assigned
+                              .map((a) => a.name + (a.locked ? " (vast)" : ""))
+                              .join(", ") || "Nog niet toegewezen"}
+                          </p>
+                          {editable && (
+                            <ShiftEditor
+                              weekId={week.id}
+                              shiftId={s.id}
+                              demand={{
+                                date: d,
+                                role: s.role,
+                                start: s.start,
+                                end: s.end,
+                                requiredCount: s.requiredCount,
+                                breakMinutes: s.breakMinutes,
+                                requiredSkills:
+                                  Array.isArray(s.requiredSkills) &&
+                                  s.requiredSkills.every(
+                                    (x) => typeof x === "string",
+                                  )
+                                    ? (s.requiredSkills as string[])
+                                    : [],
+                                minLeaders: s.minLeaders,
+                                mentorCapacity: s.mentorCapacity,
+                              }}
+                              dates={dates}
+                              roles={roles}
+                              workers={workers.filter(
+                                (w) => w.active && w.planningEnabled,
+                              )}
+                              assigned={assigned}
+                            />
+                          )}
+                        </div>
                       );
-                    })
-                  ) : (
-                    <tr key={d}>
-                      <td className="border p-2">{d}</td>
-                      <td colSpan={planner ? 5 : 3} className="border p-2">
-                        Geen diensten
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                    })}
+                  {!shifts.some((s) => dateKey(s.date) === d) && (
+                    <p className="text-sm opacity-70">Geen diensten</p>
+                  )}
+                </article>
+              ))}
+            </div>
+          </section>
         </>
-      )}
+      )}{" "}
     </main>
   );
 }

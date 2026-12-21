@@ -18,6 +18,9 @@ export type Employee = {
   fixed: Record<number, DayAvailability>;
   leaves: { start: number; end: number }[];
   preferredRole?: string | null;
+  isMentor?: boolean;
+  isShiftleader?: boolean;
+  requiresMentor?: boolean;
 };
 export type ShiftNeed = {
   id: number;
@@ -30,6 +33,8 @@ export type ShiftNeed = {
   requiredSkills: string[];
   editable: boolean;
   standby: boolean;
+  minLeaders?: number;
+  mentorCapacity?: number;
 };
 export type Placement = { shiftId: number; userId: number; locked: boolean };
 export type PlanningInput = {

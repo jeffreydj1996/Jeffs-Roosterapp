@@ -4,10 +4,10 @@ import { ApiError, mutateCompany } from "./transaction";
 import { loadPlanningInput } from "./planning/input";
 import { optimize } from "./planning/optimizer";
 import { validateSchedule } from "./planning/validator";
-import { parseIsoWeek, parseDate, weekDates } from "./isoWeek";
-import { interval } from "./planning/time";
+import { parseIsoWeek, weekDates } from "./isoWeek";
+import { parseDemand, demandData } from "./planning/demand";
 import type { Prisma } from "@prisma/client";
-async function recheckActor(
+export async function recheckActor(
   tx: Prisma.TransactionClient,
   actor: Actor,
   mode: "plan" | "publish",
@@ -131,35 +131,7 @@ export async function publishWeek(actor: Actor, weekParam: string) {
 // Simple manual demand editor; templates and adjustment previews are later work.
 export async function createShift(actor: Actor, weekId: number, body: unknown) {
   if (!canPlan(actor)) throw new ApiError(403, "Onvoldoende rechten");
-  const b = body as Record<string, unknown> | null;
-  if (
-    !b ||
-    typeof b.date !== "string" ||
-    !parseDate(b.date) ||
-    typeof b.role !== "string" ||
-    !b.role.trim() ||
-    b.role.length > 80 ||
-    typeof b.start !== "string" ||
-    typeof b.end !== "string" ||
-    typeof b.requiredCount !== "number" ||
-    !Number.isInteger(b.requiredCount) ||
-    b.requiredCount < 1 ||
-    b.requiredCount > 20 ||
-    typeof b.breakMinutes !== "number" ||
-    !interval(b.date, b.start, b.end, b.breakMinutes)
-  )
-    throw new ApiError(
-      400,
-      "Ongeldige dienst (datum, tijden, pauze of bezetting).",
-    );
-  const data = {
-    date: new Date(b.date + "T00:00:00Z"),
-    role: b.role.trim(),
-    start: b.start,
-    end: b.end,
-    requiredCount: b.requiredCount,
-    breakMinutes: b.breakMinutes,
-  };
+  const data = demandData(parseDemand(body));
   return mutateCompany(actor.companyId, async (tx) => {
     await recheckActor(tx, actor, "plan");
     const week = await tx.week.findFirst({
